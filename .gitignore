@@ -1,0 +1,20 @@
+# Rust build output
+/target/
+
+# Throw-away NTFS test volume (scripts/make-testvol.ps1)
+/testvol/
+*.vhd
+*.vhdx
+
+# Run outputs: epoch logs (--log), size exports (--csv), tree caches (--cache)
+*.jsonl
+*.csv
+*.cache
+tree.bin
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

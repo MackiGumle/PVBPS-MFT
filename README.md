@@ -1,0 +1,227 @@
+# mft-tree
+
+Reads every file on an NTFS volume straight from the Master File Table (`$MFT`), the way
+WizTree does, then lets a swarm of bio-inspired individuals (Firefly, SOMA) roam the file tree.
+
+- **Scan:** about 1.4 M files from a 1.4 GiB `$MFT` in ~8 s, limited by the disk; parsing and
+  building the tree take ~0.25 s on top of that.
+- **Swarm:** the tree is laid out as a 2D treemap. Each individual is a point on it, and the
+  file under that point is where it is. Its fitness is that file's size.
+- **Footprint:** each epoch, every individual appends a hash of its file's name and size to an
+  alternate data stream (`file:swarm`) on that file. The file's timestamps are preserved, and a
+  run can be undone with `clean`.
+
+> **Windows only, Administrator required.** Reading a raw volume (`\\.\C:`) needs an elevated
+> prompt. Develop and test writes on the throw-away volume from
+> [`scripts/make-testvol.ps1`](scripts/make-testvol.ps1), not on your system drive.
+
+## Contents
+- [Build](#build)
+- [Quick start](#quick-start)
+- [Commands](#commands)
+- [How it works](#how-it-works)
+- [The ADS footprint](#the-ads-footprint)
+- [Safe testing](#safe-testing)
+- [Limitations](#limitations)
+- [Further reading](#further-reading)
+
+## Build
+
+Needs Rust 1.85+ (edition 2024).
+
+```powershell
+cargo build --release          # target\release\mft-tree.exe
+cargo test --release           # unit tests (no admin needed)
+```
+
+## Quick start
+
+```powershell
+# elevated prompt
+.\scripts\make-testvol.ps1                       # creates T: (VHDX) with ~3000 random files
+
+mft-tree scan T: --depth 2                       # size tree, WizTree-style
+mft-tree list                                    # what can be plugged in
+mft-tree run T: --algo soma --epochs 20          # dry run: nothing is written
+mft-tree run T: --algo soma --epochs 20 --write --log run.jsonl
+Get-Content T:\data\some\file.bin -Stream swarm  # inspect a footprint
+mft-tree clean --log run.jsonl --write           # undo the run
+
+.\scripts\drop-testvol.ps1                       # detach and delete T:
+```
+
+## Commands
+
+### `scan [SOURCE]`
+Prints a volume summary, the size tree and the largest files.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `SOURCE` | `C:` | Volume letter (`C`, `C:`) or a path to a raw NTFS volume image |
+| `--depth N` | 2 | Tree depth to print |
+| `--top N` | 15 | Entries per directory, and number of largest files |
+| `--sort size\|alloc` | alloc | Sort by logical size or by allocated (on-disk) size |
+| `--csv FILE` | — | Export every file and directory: `path,is_dir,size,allocated,files` |
+| `--cache FILE` | — | Save the scanned tree here and reuse it on later runs |
+| `--rescan` | — | Ignore an existing cache |
+
+### `run [SOURCE]`
+Runs a swarm algorithm over the treemap of the volume.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--algo NAME` | `soma` | `firefly` or `soma` (see `list`) |
+| `-p, --param k=v` | — | Algorithm parameter, repeatable, e.g. `-p strategy=all-to-all -p prt=0.4` |
+| `--pop N` | 30 | Population size |
+| `--epochs N` | 50 | Epochs after the random initial one (epoch 0) |
+| `--seed N` | random | RNG seed. It's printed, so any run can be repeated exactly |
+| `--fitness M` | `log` | Metric individuals maximise |
+| `--weight M` | `log` | Metric that sets each file's area in the treemap |
+| `--root PATH` | volume root | Lay out only this directory, e.g. `"C:\Users"` |
+| `--write` | off | Actually write the ADS. **Without it, nothing is written** |
+| `--stream NAME` | `swarm` | ADS name |
+| `--log FILE` | — | JSON Lines log, one line per epoch (needed for `clean`) |
+| `--cache`, `--rescan` | | As for `scan` |
+
+Output: one line per epoch (best and mean fitness, evaluations so far, the best file), then the
+ten best distinct files visited, then the ADS tally (`written`, `skipped (NTFS metadata)`, and
+failures by kind, e.g. `permission denied`).
+
+### `clean --log FILE`
+Removes the stream from every file listed in a run's log, again preserving timestamps. Without
+`--write` it only counts the files. `--stream` must match the run's.
+
+### `list`
+Prints every registered algorithm with its parameters and defaults, the SOMA migration
+strategies, and the metrics.
+
+#### Algorithm parameters
+
+| Algorithm | Parameter | Default | Meaning |
+|---|---|---|---|
+| firefly | `alpha` | 0.05 | Random step, as a fraction of the space width |
+| | `beta0` | 1.0 | Attractiveness at distance 0 |
+| | `gamma` | 1.0 | Light absorption (higher = more local attraction) |
+| | `alpha_decay` | 0.97 | `alpha` is multiplied by this every epoch |
+| soma | `strategy` | `all-to-one` | `all-to-one`, `all-to-all` or `all-to-random` |
+| | `path_length` | 3.0 | How far past the target to travel (1 = stop at it) |
+| | `step` | 0.11 | Sampling step along the path |
+| | `prt` | 0.3 | Chance that a dimension moves at each step |
+
+#### Metrics
+
+| Name | Value per file |
+|---|---|
+| `log` | ln(1 + size): tames the ~10 orders of magnitude between file sizes |
+| `size` | Logical size in bytes |
+| `alloc` | Bytes allocated on disk (sparse and compressed aware) |
+| `uniform` | 1, so as a weight every file gets the same area |
+
+## How it works
+
+```
+ \\.\C:  ──ntfs-reader──▶  $MFT in memory ──rayon──▶ Node per record ──▶ Tree (children, cumulative sizes)
+                                                                          │
+                                         squarified treemap on [0,1]² ◀───┘
+                                                     │
+   Population ──Optimizer.step()──▶ points ──Evaluator──▶ (file, fitness)
+        │
+        └──▶ EpochRecord ──▶ observers: console │ JSONL log │ ADS writer │ (visualization)
+```
+
+1. **Scan** (`fstree.rs`). `ntfs-reader` reads the whole `$MFT` with large sequential reads, and
+   records are turned into `Node`s (name, parent, size, allocated size) in parallel. The tree is
+   rebuilt as a CSR child index, and sizes are summed bottom-up. Names come from the Win32
+   namespace. A parent reference is trusted only if its sequence number matches, which filters
+   out stale entries.
+2. **Space** (`space/`). The tree is laid out as a nested squarified treemap on the unit square,
+   with file areas proportional to `--weight`. A point is mapped to a file by descending from the
+   root into the child rectangle that contains it. Points on a floating-point seam go to the
+   nearest child, so every point lands on some file.
+3. **Search** (`algo/`). One epoch is one `Optimizer::step`. All moves go through `Population`:
+   `move_to` moves unconditionally, `try_move` moves only on improvement. Both clamp the point
+   to the space and evaluate it.
+   - **Firefly:** each firefly moves toward every brighter one by β0·e^(−γr²) of the distance,
+     plus a random step α. The brightest takes a random step and keeps it only if it improves.
+   - **SOMA:** each individual travels toward its target(s) along
+     `x + (L − x)·t·PRTVector`, for t = step, 2·step, … ≤ path_length. It keeps the best position
+     sampled on the path. The `MigrationStrategy` decides the targets.
+4. **Observe** (`observe/`). After each epoch the loop builds one `EpochRecord` (paths resolved
+   once) and passes it to every observer.
+
+Why `log` is the default for both metrics: raw sizes range from 0 B to tens of GB. With
+`--fitness size`, Firefly's attraction is dominated by a single file. With `--weight size`, a
+uniformly random point is already likely to hit a big file, which leaves little for the
+algorithm to do.
+
+## The ADS footprint
+
+Each visit appends one line to `<file>:<stream>` (default `:swarm`):
+
+```
+<epoch>\t<algorithm>\t<individual id>\t<blake3(name ‖ size as u64 LE) in hex>\n
+1	soma	18	8a7c82b7c0805cb74e693c5e477b1269cce2a42acc9b1bb6a16b96bef51643a6
+```
+
+- **Timestamps:** created, modified and accessed times are read before the write and restored
+  after, so Explorer's "Date modified" is unchanged. The NTFS change time (`ChangeTime`, not
+  shown in Explorer) does change.
+- **Skipped:** NTFS metadata files (`$MFT`, `$LogFile`, `$Extend\…`, …) are never written, even
+  though they are part of the map.
+- **Failures don't stop a run:** read-only files, locked files and denied access are counted in
+  the tally and the run continues.
+- **Long paths:** paths are written with the `\\?\` prefix, so they work beyond `MAX_PATH`.
+- **Undo:** `clean` reads the log and deletes the stream from every file listed.
+
+Inspect footprints with:
+
+```powershell
+Get-Item  T:\path\file -Stream *          # lists :$DATA and :swarm
+Get-Content T:\path\file -Stream swarm
+dir /r T:\path                            # cmd.exe
+```
+
+## Safe testing
+
+`scripts/make-testvol.ps1` (elevated) creates an expandable VHDX (`testvol\testvol.vhdx`,
+4 GiB max), formats it NTFS as `T:` and fills it with a reproducible random tree: by default
+300 directories and 3000 files within a 2.5 GiB budget. Most files are tiny (resident in the
+MFT); a few are hundreds of MiB (created with `fsutil file createnew`, so they're cheap). It
+also adds edge cases: a read-only file, a hidden file, and a path longer than `MAX_PATH`.
+
+| Parameter | Default |
+|---|---|
+| `-Path` | `testvol\testvol.vhdx` |
+| `-SizeMB` | 4096 |
+| `-Letter` | `T` (refuses to run if the letter is in use) |
+| `-DirCount` / `-FileCount` | 300 / 3000 |
+| `-BudgetMB` | 2500 |
+| `-Seed` | 42 |
+
+The volume stays mounted until reboot or until you run `scripts/drop-testvol.ps1`.
+
+## Limitations
+
+- **Hard links:** a file with several hard links appears once, under its primary name.
+- **Directory size:** a directory's size is the sum of its contents; its own index allocation
+  isn't counted.
+- **NTFS-compressed streams:** their allocated size is estimated from the logical size.
+- **Live volumes:** the volume can change between the scan and the writes. Files that have
+  disappeared or been replaced fail to write and show up in the tally. With `--cache`, the tree
+  can be arbitrarily old, and `run --write` warns about this.
+- **Hiding small files:** with `--weight size`, tiny files get areas around 1e-12 and are
+  practically unreachable. Use `log` or `uniform` to keep them in play.
+
+## Further reading
+- [docs/architecture.md](docs/architecture.md): modules, data flow, and step-by-step guides for
+  adding an algorithm, SOMA strategy, metric or observer.
+- [docs/log-format.md](docs/log-format.md): the JSONL run log (input for `clean` and for the
+  planned visualization).
+
+### Built on
+[`ntfs-reader`](https://crates.io/crates/ntfs-reader) (MFT access) ·
+[`driveleaf-treemap`](https://crates.io/crates/driveleaf-treemap) (squarified layout) ·
+[`rayon`](https://crates.io/crates/rayon) · [`clap`](https://crates.io/crates/clap) ·
+[`blake3`](https://crates.io/crates/blake3) · [`rand`](https://crates.io/crates/rand) ·
+[`serde_json`](https://crates.io/crates/serde_json) · [`bincode`](https://crates.io/crates/bincode) ·
+[`csv`](https://crates.io/crates/csv) · [`humansize`](https://crates.io/crates/humansize)
