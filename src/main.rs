@@ -20,7 +20,7 @@ use rand::SeedableRng;
 
 use algo::{soma::STRATEGIES, Population, ALGORITHMS};
 use fstree::{FileSystem, Res, ROOT};
-use observe::ads::{remove_stream, AdsObserver, Tally};
+use observe::ads::{remove_stream, run_parallel, AdsObserver, Tally};
 use observe::console::ConsoleObserver;
 use observe::jsonl::{read_log, JsonlObserver};
 use observe::{EpochObserver, EpochRecord};
@@ -117,6 +117,9 @@ struct RunArgs {
     /// Name of the alternate data stream
     #[arg(long, default_value = "swarm")]
     stream: String,
+    /// Write buffered stream lines every N epochs (one file open per distinct file)
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..))]
+    flush_every: u16,
     /// Write one JSON line per epoch here (needed for `clean`)
     #[arg(long)]
     log: Option<PathBuf>,
@@ -178,7 +181,7 @@ fn run(a: &RunArgs) -> Res<()> {
 
     let mut observers: Vec<Box<dyn EpochObserver>> = vec![
         Box::new(ConsoleObserver::new(a.epochs)),
-        Box::new(AdsObserver::new(&a.stream, factory.name(), a.write)),
+        Box::new(AdsObserver::new(&a.stream, factory.name(), a.write, a.flush_every.into())),
     ];
     if let Some(p) = &a.log {
         observers.push(Box::new(JsonlObserver::create(p)?));
@@ -201,20 +204,21 @@ fn run(a: &RunArgs) -> Res<()> {
 }
 
 fn clean(a: &CleanArgs) -> Res<()> {
-    let paths: BTreeSet<String> = read_log(&a.log)?
+    let paths: Vec<String> = read_log(&a.log)?
         .into_iter()
         .flat_map(|r| r.individuals)
         .filter(|v| !v.metadata)
         .map(|v| v.path)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
-    let mut tally = Tally::default();
-    for p in &paths {
-        if a.write {
-            tally.add(remove_stream(p, &a.stream), "removed");
-        } else {
-            tally.count("dry run (not removed)");
-        }
-    }
+    let tally = if a.write {
+        run_parallel(&paths, "removed", |p| (remove_stream(p, &a.stream), 1))
+    } else {
+        let mut t = Tally::default();
+        t.count("dry run (not removed)", paths.len() as u64);
+        t
+    };
     println!("{} files in the log; :{}  {}", paths.len(), a.stream, tally.summary());
     Ok(())
 }

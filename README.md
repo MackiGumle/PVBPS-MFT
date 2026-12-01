@@ -80,12 +80,14 @@ Runs a swarm algorithm over the treemap of the volume.
 | `--root PATH` | volume root | Lay out only this directory, e.g. `"C:\Users"` |
 | `--write` | off | Actually write the ADS. **Without it, nothing is written** |
 | `--stream NAME` | `swarm` | ADS name |
+| `--flush-every N` | 10 | Write buffered stream lines every N epochs (and at the end); 1 = every epoch |
 | `--log FILE` | — | JSON Lines log, one line per epoch (needed for `clean`) |
 | `--cache`, `--rescan` | | As for `scan` |
 
 Output: one line per epoch (best and mean fitness, evaluations so far, the best file), then the
-ten best distinct files visited, then the ADS tally (`written`, `skipped (NTFS metadata)`, and
-failures by kind, e.g. `permission denied`).
+ten best distinct files visited, then the ADS tally. The tally counts lines by outcome
+(`written`, `skipped (NTFS metadata)`, and failures by kind, e.g. `permission denied`), plus
+the number of file operations it took.
 
 ### `clean --log FILE`
 Removes the stream from every file listed in a run's log, again preserving timestamps. Without
@@ -163,15 +165,34 @@ Each visit appends one line to `<file>:<stream>` (default `:swarm`):
 1	soma	18	8a7c82b7c0805cb74e693c5e477b1269cce2a42acc9b1bb6a16b96bef51643a6
 ```
 
-- **Timestamps:** created, modified and accessed times are read before the write and restored
-  after, so Explorer's "Date modified" is unchanged. The NTFS change time (`ChangeTime`, not
-  shown in Explorer) does change.
+- **Timestamps:** the stream is opened once, and NTFS is told not to update the file's modified
+  and accessed times for that handle (`SetFileTime` with `0xFFFFFFFF`). Explorer's "Date
+  modified" is therefore unchanged. The NTFS change time (`ChangeTime`, not shown in Explorer)
+  does change.
+- **Batching:** lines are buffered per file and written every `--flush-every` epochs, one open per
+  distinct file. A batch's files are written in parallel on a background thread, so the
+  algorithm doesn't wait for the disk. Each file's lines stay in epoch order. If the process is
+  killed, at most the last `--flush-every` epochs of lines are lost.
 - **Skipped:** NTFS metadata files (`$MFT`, `$LogFile`, `$Extend\…`, …) are never written, even
   though they are part of the map.
 - **Failures don't stop a run:** read-only files, locked files and denied access are counted in
-  the tally and the run continues.
+  the tally and the run continues. A file deleted since the scan is reported as `not found` and
+  is not recreated.
 - **Long paths:** paths are written with the `\\?\` prefix, so they work beyond `MAX_PATH`.
-- **Undo:** `clean` reads the log and deletes the stream from every file listed.
+- **Undo:** `clean` reads the log and deletes the stream from every file listed, in parallel and
+  with timestamps kept. It only knows the files in *that* log, so keep a run's log if you may
+  want to undo it.
+
+Measured on the test volume (SOMA, `--write`, Defender real-time protection on):
+
+| Run | Per-visit writer (before) | Batched writer (`--flush-every 10`) |
+|---|---|---|
+| pop 30 × 50 epochs (1523 lines, 56 files) | 9.7 s | 0.07 s |
+| pop 100 × 100 epochs (10 091 lines, 143 files) | 72.9 s | 0.13 s |
+
+Each file open costs about 0.1–0.8 ms (part of that is probably antivirus scanning), while the
+number of bytes barely matters. The batched writer is fast because it opens files much less
+often.
 
 Inspect footprints with:
 

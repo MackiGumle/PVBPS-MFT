@@ -25,7 +25,7 @@ The code follows two rules:
 | `src/observe/mod.rs` | `EpochRecord`, `Visit`, `EpochObserver` |
 | `src/observe/console.rs` | Progress lines and the best-files summary |
 | `src/observe/jsonl.rs` | JSONL log writer and reader |
-| `src/observe/ads.rs` | ADS append and remove with preserved timestamps, `file_hash`, `Tally` |
+| `src/observe/ads.rs` | ADS append and remove (one handle, timestamps kept), per-file buffering, background parallel `Writer`, `run_parallel`, `Tally`, `file_hash` |
 
 ## Data flow of `run`
 
@@ -169,6 +169,8 @@ for drawing.
 | `algo::unknown_parameter_is_rejected` | Parameter validation |
 | `observe::ads::hash_depends_on_name_and_size` | Hash input |
 | `observe::ads::stream_round_trip_keeps_mtime` | Append twice, read, remove; the main stream and mtime are unchanged (on a temp file) |
+| `observe::ads::parallel_tally_counts_failures` | Parallel writes tally successes and failures (missing file, directory); a missing file is not created |
+| `observe::ads::observer_batches_in_epoch_order` | Buffered writer: lines in epoch order per file, one write per file per flush, mtime kept |
 
 The synthetic file systems come from `fstree::testing::synthetic`. The algorithm tests use a
 test-only `Grid` space, which also shows that algorithms don't depend on the treemap.
