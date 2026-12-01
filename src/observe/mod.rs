@@ -5,6 +5,7 @@ pub mod ads;
 pub mod console;
 pub mod jsonl;
 pub mod live;
+pub mod pace;
 
 use std::io;
 

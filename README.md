@@ -84,6 +84,7 @@ Runs a swarm algorithm over the treemap of the volume.
 | `--flush-every N` | 10 | Write buffered stream lines every N epochs (and at the end); 1 = every epoch |
 | `--log FILE` | — | JSON Lines log, one line per epoch (needed for `clean`) |
 | `--live DIR` | — | Publish the run live for external viewers (see [Live view](#live-view)) |
+| `--pace MS` | 0 | Make every epoch take at least MS ms, so a live run is watchable (0 = full speed) |
 | `--cache`, `--rescan` | | As for `scan` |
 
 Output: one line per epoch (best and mean fitness, evaluations so far, the best file), then the
@@ -234,6 +235,11 @@ python my_viewer.py   # normal prompt; see the quick start in docs/ipc-format.md
 - `viewer/mftview.py`: the Python reference reader (numpy only).
 - `mft-tree ipc-selftest DIR`: publishes a synthetic run without a volume or admin rights,
   for developing a viewer.
+- `--pace MS` slows the run down so a viewer can follow it (a full run otherwise takes about
+  a second).
+- **No admin needed after the first scan:** with `--cache`, a run doesn't touch the volume, so
+  `run C: --cache c.cache --live DIR` works without admin once an elevated scan has written the
+  cache. `--write` still needs admin and a live volume.
 
 ## Safe testing
 

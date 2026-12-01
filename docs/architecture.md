@@ -31,6 +31,7 @@ The code follows two rules:
 | `src/observe/live/layout.rs` | Writes `layout-<id>.bin` from `FileSystem` + `TreemapSpace` |
 | `src/observe/live/ring.rs` | `live-<id>.bin`: the seqlocked ring writer (plus a test-only Rust reader) |
 | `src/observe/live/selftest.rs` | Synthetic run for `ipc-selftest` and the tests; the fixture the Python tests rely on |
+| `src/observe/pace.rs` | `PaceObserver` (`--pace MS`): sleeps so each epoch takes at least MS ms; registered last |
 | `viewer/mftview.py` | Python reference reader of the live files (numpy only); `viewer/tests/` checks it against the binary |
 
 ## Data flow of `run`
@@ -186,6 +187,7 @@ binary.
 | `observe::live::ring::wraps_around_and_leaves_stable_slots` | 1000 epochs in 256 slots: head, last 256 readable and consistent, older ones overwritten |
 | `observe::live::ring::concurrent_reader_never_accepts_a_torn_slot` | Writer at full speed on a 4-slot ring vs. a concurrent reader: no inconsistent slot is ever accepted |
 | `observe::live::current_follows_the_newest_run_even_while_an_old_one_is_mapped` | `current` switches runs; an old mapping stays readable; old files are cleaned up once unmapped |
+| `observe::pace::epochs_take_at_least_the_pace` | 6 epochs at 20 ms pace take ≥ 100 ms |
 
 `python -m unittest discover -s viewer/tests` (6 tests) checks `viewer/mftview.py` against
 files written by `mft-tree ipc-selftest`: the layout tree, geometry, names and paths, the live

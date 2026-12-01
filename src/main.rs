@@ -12,7 +12,7 @@ mod space;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
 use rand::rngs::StdRng;
@@ -25,6 +25,7 @@ use observe::console::ConsoleObserver;
 use observe::jsonl::{read_log, JsonlObserver};
 use observe::live::format::live::DEFAULT_K;
 use observe::live::{LiveInfo, LiveObserver};
+use observe::pace::PaceObserver;
 use observe::{EpochObserver, EpochRecord};
 use registry::{lookup, Params};
 use report::SortKey;
@@ -143,6 +144,9 @@ struct RunArgs {
     /// Publish the run live for viewers in this directory (see docs/ipc-format.md)
     #[arg(long)]
     live: Option<PathBuf>,
+    /// Make every epoch take at least this many milliseconds (for watching live; 0 = full speed)
+    #[arg(long, default_value_t = 0)]
+    pace: u64,
 }
 
 #[derive(Args)]
@@ -222,6 +226,10 @@ fn run(a: &RunArgs) -> Res<()> {
         let live = LiveObserver::create(dir, &fs, &space, info)?;
         eprintln!("Live run {:016x} in {} (layout {:.0} ms)", live.run_id, dir.display(), t.elapsed().as_secs_f64() * 1e3);
         observers.push(Box::new(live));
+    }
+    if a.pace > 0 {
+        // last, so every other observer has handled the epoch before the pause
+        observers.push(Box::new(PaceObserver::new(Duration::from_millis(a.pace))));
     }
 
     let mut pop = Population::random(a.pop, &ev, &mut rng);
