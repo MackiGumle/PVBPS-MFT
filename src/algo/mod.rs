@@ -99,7 +99,7 @@ mod tests {
     use rand::SeedableRng;
 
     use super::*;
-    use crate::fstree::{testing::synthetic, ROOT};
+    use crate::fstree::{synthetic, ROOT};
     use crate::space::metric::Size;
     use crate::space::Space;
 

@@ -1,4 +1,4 @@
-//! One JSON line per epoch: input for `clean` and for the visualization.
+//! One JSON line per epoch: input for `clean` and for offline analysis.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};

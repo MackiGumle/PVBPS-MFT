@@ -30,8 +30,9 @@ WizTree does, then lets a swarm of bio-inspired individuals (Firefly, SOMA) roam
 Needs Rust 1.85+ (edition 2024).
 
 ```powershell
-cargo build --release          # target\release\mft-tree.exe
-cargo test --release           # unit tests (no admin needed)
+cargo build --release                        # target\release\mft-tree.exe
+cargo test --release                         # unit tests (no admin needed)
+python -m unittest discover -s viewer/tests  # Python reader vs. the binary (needs numpy)
 ```
 
 ## Quick start
@@ -82,6 +83,7 @@ Runs a swarm algorithm over the treemap of the volume.
 | `--stream NAME` | `swarm` | ADS name |
 | `--flush-every N` | 10 | Write buffered stream lines every N epochs (and at the end); 1 = every epoch |
 | `--log FILE` | — | JSON Lines log, one line per epoch (needed for `clean`) |
+| `--live DIR` | — | Publish the run live for external viewers (see [Live view](#live-view)) |
 | `--cache`, `--rescan` | | As for `scan` |
 
 Output: one line per epoch (best and mean fitness, evaluations so far, the best file), then the
@@ -128,7 +130,7 @@ strategies, and the metrics.
                                                      │
    Population ──Optimizer.step()──▶ points ──Evaluator──▶ (file, fitness)
         │
-        └──▶ EpochRecord ──▶ observers: console │ JSONL log │ ADS writer │ (visualization)
+        └──▶ EpochRecord ──▶ observers: console │ JSONL log │ ADS writer │ live IPC (mmap) ──▶ viewers
 ```
 
 1. **Scan** (`fstree.rs`). `ntfs-reader` reads the whole `$MFT` with large sequential reads, and
@@ -202,6 +204,37 @@ Get-Content T:\path\file -Stream swarm
 dir /r T:\path                            # cmd.exe
 ```
 
+## Live view
+
+`run --live DIR` publishes the run through memory-mapped files, so any program can watch it
+in real time. It's one-way:
+- **The run never waits for a viewer.**
+- **Viewers can come and go at any time.**
+- **No admin needed:** a viewer runs as a normal user even when the run is elevated (put `DIR`
+  somewhere your user can read, e.g. `%TEMP%\mftlive`).
+
+What gets published:
+- **`layout-<id>.bin`:** written once. It holds the treemap rectangles and the file table
+  (parents, depths, flags, sizes, names) as columns indexed by MFT record number.
+- **`live-<id>.bin`:** a ring of the last 256 epochs (each individual's position, file and
+  fitness), protected by per-slot seqlocks.
+- **`current`:** names the newest run.
+
+Cost: writing the layout takes a few ms on the test volume (estimated ~0.1 s on a system
+drive). Publishing an epoch is a memory copy of a few KB; it made no measurable difference to
+run time.
+
+```powershell
+mft-tree run T: --algo soma --epochs 500 --live $env:TEMP\mftlive   # elevated prompt
+python my_viewer.py   # normal prompt; see the quick start in docs/ipc-format.md
+```
+
+- [docs/ipc-format.md](docs/ipc-format.md): the byte-level format and the reading protocol.
+  This is the contract for viewers.
+- `viewer/mftview.py`: the Python reference reader (numpy only).
+- `mft-tree ipc-selftest DIR`: publishes a synthetic run without a volume or admin rights,
+  for developing a viewer.
+
 ## Safe testing
 
 `scripts/make-testvol.ps1` (elevated) creates an expandable VHDX (`testvol\testvol.vhdx`,
@@ -236,8 +269,8 @@ The volume stays mounted until reboot or until you run `scripts/drop-testvol.ps1
 ## Further reading
 - [docs/architecture.md](docs/architecture.md): modules, data flow, and step-by-step guides for
   adding an algorithm, SOMA strategy, metric or observer.
-- [docs/log-format.md](docs/log-format.md): the JSONL run log (input for `clean` and for the
-  planned visualization).
+- [docs/log-format.md](docs/log-format.md): the JSONL run log (input for `clean`).
+- [docs/ipc-format.md](docs/ipc-format.md): the live IPC files for viewers.
 
 ### Built on
 [`ntfs-reader`](https://crates.io/crates/ntfs-reader) (MFT access) ·
@@ -245,4 +278,5 @@ The volume stays mounted until reboot or until you run `scripts/drop-testvol.ps1
 [`rayon`](https://crates.io/crates/rayon) · [`clap`](https://crates.io/crates/clap) ·
 [`blake3`](https://crates.io/crates/blake3) · [`rand`](https://crates.io/crates/rand) ·
 [`serde_json`](https://crates.io/crates/serde_json) · [`bincode`](https://crates.io/crates/bincode) ·
+[`memmap2`](https://crates.io/crates/memmap2) · [`windows-sys`](https://crates.io/crates/windows-sys) ·
 [`csv`](https://crates.io/crates/csv) · [`humansize`](https://crates.io/crates/humansize)

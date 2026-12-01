@@ -54,8 +54,12 @@ impl<'a> TreemapSpace<'a> {
         TreemapSpace { fs, root, rects }
     }
 
-    /// A file's or directory's rectangle (for drawing; EMPTY if it has no area).
-    #[cfg_attr(not(test), allow(dead_code))] // used by the tests now, by the visualization later
+    /// The directory whose subtree fills the unit square.
+    pub fn root(&self) -> u32 {
+        self.root
+    }
+
+    /// A file's or directory's rectangle (all zero if it has no area or is outside the layout).
     pub fn rect(&self, i: u32) -> Rect {
         self.rects[i as usize]
     }
@@ -101,7 +105,7 @@ impl Space for TreemapSpace<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fstree::{testing::synthetic, ROOT};
+    use crate::fstree::{synthetic, ROOT};
     use crate::space::metric::{Size, Uniform};
 
     // root(5) ─ a(6) ─ f1(8) 600, f2(9) 100

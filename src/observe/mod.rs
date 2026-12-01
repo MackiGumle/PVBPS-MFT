@@ -1,9 +1,10 @@
 //! Per-epoch side effects. The run loop builds one `EpochRecord` per epoch and hands it to
-//! every observer; adding output (e.g. the visualization) means adding an observer.
+//! every observer; adding output (e.g. live IPC) means adding an observer.
 
 pub mod ads;
 pub mod console;
 pub mod jsonl;
+pub mod live;
 
 use std::io;
 

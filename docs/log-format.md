@@ -1,7 +1,7 @@
 # Run log format (`--log run.jsonl`)
 
 [JSON Lines](https://jsonlines.org/): one JSON object per epoch, starting with epoch 0 (the
-random initial population). `run --log` writes it; `clean` and the planned visualization read
+random initial population). `run --log` writes it; `clean` reads
 it. The structs are `EpochRecord` and `Visit` in `src/observe/mod.rs`. Writer and reader share
 them, so the format is defined in one place.
 

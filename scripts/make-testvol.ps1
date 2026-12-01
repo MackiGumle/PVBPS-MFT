@@ -1,4 +1,4 @@
-﻿#Requires -RunAsAdministrator
+#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
   Creates a throw-away NTFS test volume (expandable VHDX) and fills it with a random file tree.

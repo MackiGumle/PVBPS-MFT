@@ -279,19 +279,14 @@ impl Tree {
     }
 }
 
-#[cfg(test)]
-pub mod testing {
-    use super::*;
-
-    /// A synthetic tree: `entries` are (parent, name, is_dir, size); the root is record 5 and
-    /// entry `k` becomes record `6 + k`.
-    pub fn synthetic(entries: &[(u32, &str, bool, u64)]) -> FileSystem {
-        let mut nodes: Vec<Option<Node>> = vec![None; ROOT as usize];
-        let root = Node { name: "".into(), parent: NONE, size: 0, alloc: 0, is_dir: true, linked: false };
-        nodes.push(Some(root));
-        for &(parent, name, is_dir, size) in entries {
-            nodes.push(Some(Node { name: name.into(), parent, size, alloc: size, is_dir, linked: true }));
-        }
-        FileSystem::from_nodes("T:".into(), nodes)
+/// A synthetic tree (for tests and `ipc-selftest`): `entries` are (parent, name, is_dir, size);
+/// the root is record 5 and entry `k` becomes record `6 + k`.
+pub fn synthetic(entries: &[(u32, &str, bool, u64)]) -> FileSystem {
+    let mut nodes: Vec<Option<Node>> = vec![None; ROOT as usize];
+    let root = Node { name: "".into(), parent: NONE, size: 0, alloc: 0, is_dir: true, linked: false };
+    nodes.push(Some(root));
+    for &(parent, name, is_dir, size) in entries {
+        nodes.push(Some(Node { name: name.into(), parent, size, alloc: size, is_dir, linked: true }));
     }
+    FileSystem::from_nodes("T:".into(), nodes)
 }

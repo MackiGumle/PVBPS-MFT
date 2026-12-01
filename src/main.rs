@@ -23,6 +23,8 @@ use fstree::{FileSystem, Res, ROOT};
 use observe::ads::{remove_stream, run_parallel, AdsObserver, Tally};
 use observe::console::ConsoleObserver;
 use observe::jsonl::{read_log, JsonlObserver};
+use observe::live::format::live::DEFAULT_K;
+use observe::live::{LiveInfo, LiveObserver};
 use observe::{EpochObserver, EpochRecord};
 use registry::{lookup, Params};
 use report::SortKey;
@@ -47,6 +49,21 @@ enum Cmd {
     Clean(CleanArgs),
     /// List algorithms, their parameters, SOMA strategies and metrics
     List,
+    /// Publish a synthetic live run (for testing viewers; no volume or admin needed)
+    #[command(hide = true)]
+    IpcSelftest(SelftestArgs),
+}
+
+#[derive(Args)]
+struct SelftestArgs {
+    /// Live directory, as for `run --live`
+    dir: PathBuf,
+    #[arg(long, default_value_t = 1000)]
+    epochs: u64,
+    #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..))]
+    pop: u32,
+    #[arg(long, default_value_t = DEFAULT_K, value_parser = clap::value_parser!(u32).range(1..))]
+    k: u32,
 }
 
 #[derive(Args)]
@@ -123,6 +140,9 @@ struct RunArgs {
     /// Write one JSON line per epoch here (needed for `clean`)
     #[arg(long)]
     log: Option<PathBuf>,
+    /// Publish the run live for viewers in this directory (see docs/ipc-format.md)
+    #[arg(long)]
+    live: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -186,6 +206,23 @@ fn run(a: &RunArgs) -> Res<()> {
     if let Some(p) = &a.log {
         observers.push(Box::new(JsonlObserver::create(p)?));
     }
+    if let Some(dir) = &a.live {
+        let meta = format!(
+            "algo={}\nparams={}\nfitness={}\nweight={}\nvolume={}\nroot={}\nstream={}\n",
+            factory.name(),
+            a.params.join(","),
+            fitness.name(),
+            weight.name(),
+            fs.prefix,
+            fs.full_path(root),
+            a.stream
+        );
+        let info = LiveInfo { k: DEFAULT_K, pop: a.pop as u32, epochs_total: a.epochs as u64 + 1, seed, meta };
+        let t = Instant::now();
+        let live = LiveObserver::create(dir, &fs, &space, info)?;
+        eprintln!("Live run {:016x} in {} (layout {:.0} ms)", live.run_id, dir.display(), t.elapsed().as_secs_f64() * 1e3);
+        observers.push(Box::new(live));
+    }
 
     let mut pop = Population::random(a.pop, &ev, &mut rng);
     for epoch in 0..=a.epochs {
@@ -248,6 +285,11 @@ fn main() -> Res<()> {
         Cmd::Clean(a) => clean(a),
         Cmd::List => {
             list();
+            Ok(())
+        }
+        Cmd::IpcSelftest(a) => {
+            let id = observe::live::selftest::run(&a.dir, a.epochs, a.pop, a.k)?;
+            println!("{id:016x}");
             Ok(())
         }
     }

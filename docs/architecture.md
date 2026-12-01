@@ -12,7 +12,7 @@ The code follows two rules:
 
 | File | Responsibility |
 |---|---|
-| `src/main.rs` | CLI (`scan`, `run`, `clean`, `list`) and the run loop. Only wiring |
+| `src/main.rs` | CLI (`scan`, `run`, `clean`, `list`, hidden `ipc-selftest`) and the run loop. Only wiring |
 | `src/registry.rs` | `Named` trait, `lookup()` by name, `ParamSpec` / `Params` (`key=value` with declared defaults) |
 | `src/fstree.rs` | `FileSystem`: MFT scan via `ntfs-reader`, `Node`, `Tree` (CSR children, cumulative sizes), cache, `full_path`, `find`, `is_metadata` |
 | `src/report.rs` | `scan` output: summary, size tree, largest files, CSV |
@@ -26,6 +26,12 @@ The code follows two rules:
 | `src/observe/console.rs` | Progress lines and the best-files summary |
 | `src/observe/jsonl.rs` | JSONL log writer and reader |
 | `src/observe/ads.rs` | ADS append and remove (one handle, timestamps kept), per-file buffering, background parallel `Writer`, `run_parallel`, `Tally`, `file_hash` |
+| `src/observe/live/mod.rs` | `LiveObserver` (`--live`): run directory, atomic `current` pointer, cleanup of old runs |
+| `src/observe/live/format.rs` | The live IPC byte format: every offset, magic and size. The single Rust definition of `docs/ipc-format.md` |
+| `src/observe/live/layout.rs` | Writes `layout-<id>.bin` from `FileSystem` + `TreemapSpace` |
+| `src/observe/live/ring.rs` | `live-<id>.bin`: the seqlocked ring writer (plus a test-only Rust reader) |
+| `src/observe/live/selftest.rs` | Synthetic run for `ipc-selftest` and the tests; the fixture the Python tests rely on |
+| `viewer/mftview.py` | Python reference reader of the live files (numpy only); `viewer/tests/` checks it against the binary |
 
 ## Data flow of `run`
 
@@ -151,9 +157,14 @@ would follow the same registry pattern as metrics.
 
 ### Add an observer
 Implement `EpochObserver` in `src/observe/` and push it onto `observers` in `run`, with a CLI
-flag if it's optional. The visualization is planned as an observer, or as a separate
-`view` command that reads the JSONL log. `TreemapSpace::rect(file)` gives each file's rectangle
-for drawing.
+flag if it's optional. `LiveObserver` (`--live`) is an example: it needed no change to the run
+loop or to other observers.
+
+### Change the live IPC format
+The format is defined once in `src/observe/live/format.rs` and specified in
+`docs/ipc-format.md`; `viewer/mftview.py` mirrors it. Change all three together, bump
+`format::VERSION`, and extend `viewer/tests` so the Python reader is tested against the new
+binary.
 
 ## Testing
 
@@ -171,6 +182,15 @@ for drawing.
 | `observe::ads::stream_round_trip_keeps_mtime` | Append twice, read, remove; the main stream and mtime are unchanged (on a temp file) |
 | `observe::ads::parallel_tally_counts_failures` | Parallel writes tally successes and failures (missing file, directory); a missing file is not created |
 | `observe::ads::observer_batches_in_epoch_order` | Buffered writer: lines in epoch order per file, one write per file per flush, mtime kept |
+| `observe::live::layout::layout_round_trip` | Every layout column read back matches `FileSystem`/`TreemapSpace`; sections aligned; UTF-8 names |
+| `observe::live::ring::wraps_around_and_leaves_stable_slots` | 1000 epochs in 256 slots: head, last 256 readable and consistent, older ones overwritten |
+| `observe::live::ring::concurrent_reader_never_accepts_a_torn_slot` | Writer at full speed on a 4-slot ring vs. a concurrent reader: no inconsistent slot is ever accepted |
+| `observe::live::current_follows_the_newest_run_even_while_an_old_one_is_mapped` | `current` switches runs; an old mapping stays readable; old files are cleaned up once unmapped |
+
+`python -m unittest discover -s viewer/tests` (6 tests) checks `viewer/mftview.py` against
+files written by `mft-tree ipc-selftest`: the layout tree, geometry, names and paths, the live
+header, reading the last K epochs, and a concurrent reader on a tiny ring.
+`viewer/tests/stress.py` runs the same check against 1 M epochs.
 
 The synthetic file systems come from `fstree::testing::synthetic`. The algorithm tests use a
 test-only `Grid` space, which also shows that algorithms don't depend on the treemap.
