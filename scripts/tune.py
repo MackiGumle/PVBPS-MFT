@@ -17,6 +17,7 @@ Per config (means over seeds):
 """
 import csv
 import json
+import math
 import os
 import shlex
 import statistics
@@ -67,11 +68,16 @@ def one(exe, vol, cache, out, epochs, pop, seed, args):
     return best_size, found_at, div[len(div) // 2], div[-1], evals
 
 
-def random_baseline(desc, n):
-    """Expected rank of the best of n uniform points in a treemap weighted by ln(1+size):
-    E[rank] = sum_k P(none of the top k hit) = sum_k (1 - W_k/W)^n."""
-    import math
-    w = [math.log1p(x) for x in desc]
+WEIGHTS = {  # mirrors src/space/metric.rs, for the random baseline
+    "log": math.log1p, "size": float, "alloc": float, "sqrt": math.sqrt, "uniform": lambda x: 1.0,
+}
+
+
+def random_baseline(desc, n, weight="log"):
+    """Expected rank of the best of n uniform points in a treemap weighted by `weight`:
+    E[rank] = sum_k P(none of the top k hit) = sum_k (1 - W_k/W)^n.
+    ("alloc" is approximated by the logical size.)"""
+    w = [WEIGHTS[weight](x) for x in desc]
     total, acc, e = sum(w), 0.0, 1.0
     top = 0.0
     for k in range(len(w)):
@@ -99,7 +105,9 @@ def main():
         res = [one(exe, vol, cache, out, epochs, pop, 1000 + s, shlex.split(args)) for s in range(seeds)]
         ranks = [rank_of(r[0], desc) for r in res]
         n = int(statistics.mean(r[4] for r in res))
-        e, top = random_baseline(desc, n)
+        a = shlex.split(args)
+        weight = a[a.index("--weight") + 1] if "--weight" in a else "log"
+        e, top = random_baseline(desc, n, weight)
         print(f"{label:<34}{statistics.mean(ranks):>9.1f}{statistics.median(ranks):>8.0f}"
               f"{sum(r <= 10 for r in ranks) / len(ranks):>7.0%}{statistics.mean(r[1] for r in res):>8.0f}"
               f"{statistics.mean(r[2] for r in res):>7.1f}{statistics.mean(r[3] for r in res):>7.1f}"

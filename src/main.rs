@@ -142,7 +142,7 @@ struct RunArgs {
     #[arg(long, default_value = "log")]
     fitness: String,
     /// Metric that sets each file's treemap area (see `list`)
-    #[arg(long, default_value = "log")]
+    #[arg(long, default_value = "sqrt")]
     weight: String,
     /// Only lay out this directory (e.g. "C:\Users")
     #[arg(long)]

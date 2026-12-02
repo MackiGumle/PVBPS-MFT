@@ -19,7 +19,7 @@ The code follows two rules:
 | `src/fstree.rs` | `FileSystem`: MFT scan via `ntfs-reader`, `Node`, `Tree` (CSR children, cumulative sizes), cache, `full_path`, `find`, `is_metadata` |
 | `src/report.rs` | `scan` output: summary, size tree, largest files, CSV |
 | `src/space/mod.rs` | `Space` trait (geometry), `Eval`, `Evaluator` (space + fitness; evaluate, clamp, sample) |
-| `src/space/metric.rs` | `Metric` trait plus `log`, `size`, `alloc`, `uniform`, used both as fitness and as treemap weight |
+| `src/space/metric.rs` | `Metric` trait plus `log`, `size`, `sqrt`, `alloc`, `uniform`, used both as fitness and as treemap weight |
 | `src/space/treemap.rs` | `TreemapSpace`: nested squarified layout and point → file lookup |
 | `src/algo/mod.rs` | `Individual`, `Population`, `Optimizer`, `AlgorithmFactory`, the `ALGORITHMS` registry, algorithm tests |
 | `src/algo/firefly.rs` | Firefly algorithm |

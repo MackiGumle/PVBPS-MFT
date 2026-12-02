@@ -69,5 +69,21 @@ impl Metric for Uniform {
     }
 }
 
+pub struct SqrtSize;
+
+impl Named for SqrtSize {
+    fn name(&self) -> &'static str {
+        "sqrt"
+    }
+    fn about(&self) -> &'static str {
+        "sqrt(size): between log and size; a 100x bigger file gets 10x the area"
+    }
+}
+impl Metric for SqrtSize {
+    fn value(&self, f: &Node) -> f64 {
+        (f.size as f64).sqrt()
+    }
+}
+
 /// Every metric selectable with `--fitness` / `--weight`.
-pub const METRICS: &[&dyn Metric] = &[&LogSize, &Size, &Allocated, &Uniform];
+pub const METRICS: &[&dyn Metric] = &[&LogSize, &Size, &SqrtSize, &Allocated, &Uniform];

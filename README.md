@@ -90,7 +90,7 @@ Runs a swarm algorithm over the treemap of the volume.
 | `--epochs N` | 50 | Epochs after the random initial one (epoch 0) |
 | `--seed N` | random | RNG seed. It's printed, so any run can be repeated exactly |
 | `--fitness M` | `log` | Metric individuals maximise |
-| `--weight M` | `log` | Metric that sets each file's area in the treemap |
+| `--weight M` | `sqrt` | Metric that sets each file's area in the treemap |
 | `--root PATH` | volume root | Lay out only this directory, e.g. `"C:\Users"` |
 | `--write` | off | Actually write the ADS. **Without it, nothing is written** |
 | `--stream NAME` | `swarm` | ADS name |
@@ -143,7 +143,7 @@ for launchers (the Snow Globe fills its menus from it).
     random step decays to nothing.
   - SOMA all-to-one never moves its leader.
   - Both stopped improving within about 15 epochs.
-- **Measured on a 1.07 M-file C: (300 epochs, population 30, 20 seeds):**
+- **Measured with `--weight log` on a 1.07 M-file C: (300 epochs, population 30, 20 seeds):**
 
 | | Old defaults: mean rank of the best file found | New defaults | Random sampling, same evaluations |
 |---|---|---|---|
@@ -155,8 +155,16 @@ for launchers (the Snow Globe fills its menus from it).
   - SOMA: all-to-random keeps the population spread out.
 - **With 50 epochs** they beat random sampling with the same number of evaluations: SOMA 4.1 vs. 10.4,
   Firefly 11.8 vs. 20.4.
-- **Making the problem easier instead:** `--weight size` makes big files big areas, and every
-  run then finds the biggest file in epoch 0.
+- **The weight decides how hard the search is** (same setup, mean rank / epoch found):
+
+| Weight | SOMA | Firefly | Random sampling |
+|---|---|---|---|
+| `log` | 3.4 / 52 | 3.1 / 102 | 2.1–3.5 |
+| `sqrt` (default) | 1.5 / 2 | 1.0 / 4 | 1.0 |
+| `size` | 1.0 / 0 | 1.0 / 0 | 1.0 |
+
+  With `sqrt` the biggest file covers enough of the area that the swarm finds it in a few
+  epochs. The parameter defaults above were tuned for `log`, the hard case.
 
 #### Metrics
 
@@ -164,6 +172,7 @@ for launchers (the Snow Globe fills its menus from it).
 |---|---|
 | `log` | ln(1 + size): tames the ~10 orders of magnitude between file sizes |
 | `size` | Logical size in bytes |
+| `sqrt` | √size: between the two; a 100× bigger file gets 10× the area |
 | `alloc` | Bytes allocated on disk (sparse and compressed aware) |
 | `uniform` | 1, so as a weight every file gets the same area |
 
@@ -199,10 +208,12 @@ for launchers (the Snow Globe fills its menus from it).
 4. **Observe** (`observe/`). After each epoch the loop builds one `EpochRecord` (paths resolved
    once) and passes it to every observer.
 
-Why `log` is the default for both metrics: raw sizes range from 0 B to tens of GB. With
-`--fitness size`, Firefly's attraction is dominated by a single file. With `--weight size`, a
-uniformly random point is already likely to hit a big file, which leaves little for the
-algorithm to do.
+Why these defaults: raw sizes range from 0 B to tens of GB.
+- **Fitness `log`:** with `--fitness size`, Firefly's attraction is dominated by a single file.
+- **Weight `sqrt`:** houses visibly grow with file size, so the town shows where the space
+  goes. The price is an easy search (see the table below): big files are now big targets.
+  For a harder search, use `--weight log`, where a 1 GB file gets only about 3× the area of a
+  1 KB one; `--weight size` is the extreme (true-to-scale areas, trivial search).
 
 ## The ADS footprint
 
