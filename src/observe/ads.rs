@@ -7,7 +7,7 @@
 //! - writes a batch's files in parallel (rayon);
 //! - does it on a background thread, so the algorithm never waits for the disk.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -16,6 +16,8 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::thread::JoinHandle;
+
+use aes_gcm::{Aes256Gcm, Key, Nonce, KeyInit, aead::Aead};
 
 use rayon::prelude::*;
 use windows_sys::Win32::Foundation::FILETIME;
@@ -40,6 +42,11 @@ pub fn file_hash(name: &str, size: u64) -> String {
     h.update(name.as_bytes());
     h.update(&size.to_le_bytes());
     h.finalize().to_hex().to_string()
+}
+
+/// Random AES-256 key (32 bytes) from rand's thread RNG (ChaCha seeded from the OS, cryptographically secure).
+pub fn aes_key() -> [u8; 32] {
+    rand::random()
 }
 
 /// `\\?\` form; makes paths longer than MAX_PATH work.
@@ -85,6 +92,11 @@ fn open_stream(path: &str, stream: &str, access: u32, create: bool) -> io::Resul
 pub fn append_stream(path: &str, stream: &str, data: &[u8]) -> io::Result<()> {
     ensure_file(path)?;
     open_stream(path, stream, FILE_APPEND_DATA, true)?.write_all(data)
+}
+
+pub fn read_stream(path: &str, stream: &str) -> io::Result<Vec<u8>> {
+    let p = stream_path(path, stream);
+    std::fs::read(p)
 }
 
 pub fn remove_stream(path: &str, stream: &str) -> io::Result<()> {
@@ -196,6 +208,7 @@ pub struct AdsObserver {
     pending: HashMap<String, Pending>,
     since_flush: usize,
     tally: Tally,
+    files: HashSet<String>,
 }
 
 impl AdsObserver {
@@ -209,6 +222,7 @@ impl AdsObserver {
             pending: HashMap::new(),
             since_flush: 0,
             tally: Tally::default(),
+            files: HashSet::new(),
         }
     }
 
@@ -218,6 +232,56 @@ impl AdsObserver {
             w.submit(self.pending.drain().map(|(_, p)| p).collect())?;
         }
         Ok(())
+    }
+
+    pub fn encrypt_files(&mut self, stream: &str) -> io::Result<Tally> {
+        let mut tally = Tally::default();
+        let files: Vec<String> = self.files.iter().cloned().collect();
+
+        let results = run_parallel(&files, "encrypted", |path| {
+            match self.encrypt_single_file(path, stream) {
+                Ok(_) => (Ok(()), 1),
+                Err(e) => (Err(e), 0),
+            }
+        });
+
+        tally = tally.merge(results);
+        Ok(tally)
+    }
+
+    fn encrypt_single_file(&self, path: &str, stream: &str) -> io::Result<()> {
+        let key_bytes = self.read_key_from_stream(path, stream)?;
+        let key = Key::<Aes256Gcm>::from_slice(&key_bytes);
+        let cipher = Aes256Gcm::new(key);
+        let nonce_bytes = rand::random::<[u8; 12]>();
+        let nonce = Nonce::from_slice(&nonce_bytes);
+
+        let mut file_data = std::fs::read(path)?;
+        let ciphertext = cipher
+            .encrypt(nonce, file_data.as_ref())
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+
+        let mut out = Vec::with_capacity(nonce_bytes.len() + ciphertext.len());
+        out.extend_from_slice(&nonce_bytes);
+        out.extend_from_slice(&ciphertext);
+
+        std::fs::write(path, out)?;
+        Ok(())
+    }
+
+    fn read_key_from_stream(&self, path: &str, stream: &str) -> io::Result<[u8; 32]> {
+        let data = read_stream(path, stream)?;
+        let hex_str = std::str::from_utf8(&data)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+            .trim();
+        
+        let mut key = [0u8; 32];
+        for i in 0..32 {
+            let byte_str = &hex_str[i * 2..i * 2 + 2];
+            key[i] = u8::from_str_radix(byte_str, 16)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        Ok(key)
     }
 }
 
@@ -229,7 +293,8 @@ impl EpochObserver for AdsObserver {
             } else if self.writer.is_none() {
                 self.tally.count("dry run (not written)", 1);
             } else {
-                let line = format!("{}\t{}\t{}\t{}\n", rec.epoch, self.algo, v.id, file_hash(&v.name, v.size));
+                self.files.insert(v.path.clone());
+                let line = aes_key().iter().map(|b| format!("{:02x}", b)).collect::<String>() + "\n";
                 let p = self.pending.entry(v.path.clone()).or_insert_with(|| Pending {
                     path: v.path.clone(),
                     data: Vec::new(),
@@ -256,6 +321,12 @@ impl EpochObserver for AdsObserver {
         if self.writer.is_none() {
             println!("(dry run: pass --write to write the streams)");
         }
+        Ok(())
+    }
+
+    fn try_encrypt(&mut self, stream: &str) -> io::Result<()> {
+        let tally = self.encrypt_files(stream)?;
+        println!("\nEncryption: {}", tally.summary());
         Ok(())
     }
 }

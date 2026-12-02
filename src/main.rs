@@ -165,6 +165,9 @@ struct RunArgs {
     /// Make every epoch take at least this many milliseconds (for watching live; 0 = full speed)
     #[arg(long, default_value_t = 0)]
     pace: u64,
+    /// Encrypt files at the end of the run
+    #[arg(long)]
+    encrypt: bool,
     /// End the run cleanly once this process has exited (used by launchers)
     #[arg(long, hide = true)]
     parent_pid: Option<u32>,
@@ -263,6 +266,12 @@ fn run(a: &RunArgs) -> Res<()> {
         }
         EpochRecord::capture(epoch, &pop, &ev)
     })?;
+
+    if a.encrypt {
+        for o in observers.iter_mut() {
+            o.try_encrypt(&a.stream)?;
+        }
+    }
     Ok(())
 }
 
@@ -384,7 +393,7 @@ mod tests {
         use menu::{args_for, Action};
         for action in [Action::Scan, Action::Run, Action::List] {
             let mut argv = vec!["mft-tree".to_string(), "--pause".to_string()];
-            argv.extend(args_for(action, "C:", "firefly", 10));
+            argv.extend(args_for(action, "C:", "firefly", 10, false));
             let cli = Cli::try_parse_from(argv).unwrap();
             assert!(cli.pause && cli.cmd.is_some());
         }
