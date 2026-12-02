@@ -125,14 +125,38 @@ for launchers (the Snow Globe fills its menus from it).
 
 | Algorithm | Parameter | Default | Meaning |
 |---|---|---|---|
-| firefly | `alpha` | 0.05 | Random step, as a fraction of the space width |
+| firefly | `alpha` | 0.2 | Random step, as a fraction of the space width |
 | | `beta0` | 1.0 | Attractiveness at distance 0 |
-| | `gamma` | 1.0 | Light absorption (higher = more local attraction) |
-| | `alpha_decay` | 0.97 | `alpha` is multiplied by this every epoch |
-| soma | `strategy` | `all-to-one` | `all-to-one`, `all-to-all` or `all-to-random` |
+| | `gamma` | 100 | Light absorption (higher = more local attraction) |
+| | `alpha_decay` | 1.0 | `alpha` is multiplied by this every epoch |
+| soma | `strategy` | `all-to-random` | `all-to-one`, `all-to-all` or `all-to-random` |
 | | `path_length` | 3.0 | How far past the target to travel (1 = stop at it) |
 | | `step` | 0.11 | Sampling step along the path |
 | | `prt` | 0.3 | Chance that a dimension moves at each step |
+
+**Why these defaults.**
+- **The landscape:** a treemap of a whole volume is a very rugged landscape. Neighbouring files
+  say little about each other's size, and with `--weight log` the biggest file covers only
+  about 2·10⁻⁶ of the area.
+- **The textbook defaults failed:**
+  - Firefly with γ = 1 on the unit square attracts every firefly to the brightest one, and its
+    random step decays to nothing.
+  - SOMA all-to-one never moves its leader.
+  - Both stopped improving within about 15 epochs.
+- **Measured on a 1.07 M-file C: (300 epochs, population 30, 20 seeds):**
+
+| | Old defaults: mean rank of the best file found | New defaults | Random sampling, same evaluations |
+|---|---|---|---|
+| SOMA | 90 | 3.4 (top 10 in 100 % of runs) | 2.1 |
+| Firefly | 190 | 3.1 (top 10 in 95 %) | 3.5 |
+
+- **What the new defaults do:**
+  - Firefly: a high γ makes attraction local (sub-swarms), and a constant α keeps exploring.
+  - SOMA: all-to-random keeps the population spread out.
+- **With 50 epochs** they beat random sampling with the same number of evaluations: SOMA 4.1 vs. 10.4,
+  Firefly 11.8 vs. 20.4.
+- **Making the problem easier instead:** `--weight size` makes big files big areas, and every
+  run then finds the biggest file in epoch 0.
 
 #### Metrics
 

@@ -12,10 +12,10 @@ use crate::space::Evaluator;
 pub struct FireflyFactory;
 
 const PARAMS: &[ParamSpec] = &[
-    ParamSpec { key: "alpha", default: "0.05", help: "random step, as a fraction of the space width" },
+    ParamSpec { key: "alpha", default: "0.2", help: "random step, as a fraction of the space width" },
     ParamSpec { key: "beta0", default: "1.0", help: "attractiveness at distance 0" },
-    ParamSpec { key: "gamma", default: "1.0", help: "light absorption (higher = more local attraction)" },
-    ParamSpec { key: "alpha_decay", default: "0.97", help: "alpha is multiplied by this every epoch" },
+    ParamSpec { key: "gamma", default: "100", help: "light absorption (higher = more local attraction)" },
+    ParamSpec { key: "alpha_decay", default: "1.0", help: "alpha is multiplied by this every epoch" },
 ];
 
 impl Named for FireflyFactory {

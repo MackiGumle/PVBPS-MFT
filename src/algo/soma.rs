@@ -74,7 +74,7 @@ pub const STRATEGIES: &[&dyn MigrationStrategy] = &[&AllToOne, &AllToAll, &AllTo
 pub struct SomaFactory;
 
 const PARAMS: &[ParamSpec] = &[
-    ParamSpec { key: "strategy", default: "all-to-one", help: "migration strategy (see `list`)" },
+    ParamSpec { key: "strategy", default: "all-to-random", help: "migration strategy (see `list`)" },
     ParamSpec { key: "path_length", default: "3.0", help: "how far past the target to travel (1 = stop at it)" },
     ParamSpec { key: "step", default: "0.11", help: "sampling step along the path" },
     ParamSpec { key: "prt", default: "0.3", help: "perturbation: chance that a dimension moves at a step" },
