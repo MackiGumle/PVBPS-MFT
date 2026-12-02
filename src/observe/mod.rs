@@ -76,6 +76,9 @@ pub trait EpochObserver {
     fn keep_going(&self) -> bool {
         true
     }
+    fn try_encrypt(&mut self, _stream: &str) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Feeds epochs `0..=epochs` (made by `next`) to every observer, stops early when one of them

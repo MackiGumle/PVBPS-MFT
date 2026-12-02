@@ -27,11 +27,15 @@ impl Action {
 }
 
 /// The command-line arguments (without the program name) for the menu's answers.
-pub fn args_for(action: Action, volume: &str, algo: &str, epochs: usize) -> Vec<String> {
+pub fn args_for(action: Action, volume: &str, algo: &str, epochs: usize, encrypt: bool) -> Vec<String> {
     let s = |v: &str| v.to_string();
     match action {
         Action::Scan => vec![s("scan"), s(volume)],
-        Action::Run => vec![s("run"), s(volume), s("--algo"), s(algo), s("--epochs"), epochs.to_string()],
+        Action::Run => {
+            let mut args = vec![s("run"), s(volume), s("--algo"), s(algo), s("--epochs"), epochs.to_string()];
+            if encrypt { args.push(s("--encrypt")); }
+            args
+        },
         Action::List => vec![s("list")],
     }
 }
@@ -69,13 +73,15 @@ pub fn interactive() -> Option<Vec<String>> {
         }
     };
 
-    let (mut algo, mut epochs) = (String::from("soma"), 50);
+    let (mut algo, mut epochs, mut encrypt) = (String::from("soma"), 50, false);
     if action == Action::Run {
         let names: Vec<_> = ALGORITHMS.iter().map(|a| a.name()).collect();
         algo = ask(&format!("Algorithm ({})", names.join(", ")), "soma");
         epochs = ask("Epochs", "50").parse().unwrap_or(50);
+        let enc = ask("Encrypt files? [n]", "n").to_lowercase();
+        encrypt = enc == "y" || enc == "yes";
     }
-    let args = args_for(action, &volume, &algo, epochs);
+    let args = args_for(action, &volume, &algo, epochs, encrypt);
 
     if action.needs_admin() && !winutil::is_elevated() {
         println!("\nReading the volume needs administrator rights; asking Windows (UAC)...");
@@ -100,9 +106,9 @@ mod tests {
 
     #[test]
     fn answers_become_regular_arguments() {
-        assert_eq!(args_for(Action::Scan, "D:", "soma", 50), ["scan", "D:"]);
-        assert_eq!(args_for(Action::Run, "C:", "firefly", 80), ["run", "C:", "--algo", "firefly", "--epochs", "80"]);
-        assert_eq!(args_for(Action::List, "C:", "soma", 50), ["list"]);
+        assert_eq!(args_for(Action::Scan, "D:", "soma", 50, false), ["scan", "D:"]);
+        assert_eq!(args_for(Action::Run, "C:", "firefly", 80, true), ["run", "C:", "--algo", "firefly", "--epochs", "80", "--encrypt"]);
+        assert_eq!(args_for(Action::List, "C:", "soma", 50, false), ["list"]);
         assert!(Action::Scan.needs_admin() && Action::Run.needs_admin() && !Action::List.needs_admin());
     }
 }
