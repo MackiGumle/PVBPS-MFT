@@ -60,10 +60,13 @@ impl FileSystem {
     pub fn open(source: &str, cache: Option<&Path>, rescan: bool) -> Res<Self> {
         let (_, prefix) = device_for(source);
         if let Some(c) = cache.filter(|c| !rescan && c.exists()) {
-            let fs = Self::load(c)?;
-            if fs.prefix == prefix {
-                eprintln!("Loaded tree from cache {} (use --rescan to refresh)", c.display());
-                return Ok(fs);
+            match Self::load(c) {
+                Ok(fs) if fs.prefix == prefix => {
+                    eprintln!("Loaded tree from cache {} (use --rescan to refresh)", c.display());
+                    return Ok(fs);
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("Ignoring unreadable cache {}: {e}", c.display()),
             }
         }
         let fs = Self::scan(source)?;
@@ -97,7 +100,15 @@ impl FileSystem {
     }
 
     fn load(path: &Path) -> Res<Self> {
-        let (prefix, nodes): (String, Vec<Option<Node>>) = bincode::deserialize_from(BufReader::new(File::open(path)?))?;
+        use bincode::Options;
+        let file = File::open(path)?;
+        // Same encoding as `bincode::serialize_into`, but never reading (or allocating) more
+        // than the file holds, so a corrupt cache is an error instead of a huge allocation.
+        let opts = bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .allow_trailing_bytes()
+            .with_limit(file.metadata()?.len());
+        let (prefix, nodes): (String, Vec<Option<Node>>) = opts.deserialize_from(BufReader::new(file))?;
         Ok(Self::from_nodes(prefix, nodes))
     }
 
@@ -289,4 +300,29 @@ pub fn synthetic(entries: &[(u32, &str, bool, u64)]) -> FileSystem {
         nodes.push(Some(Node { name: name.into(), parent, size, alloc: size, is_dir, linked: true }));
     }
     FileSystem::from_nodes("T:".into(), nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_round_trips_and_a_corrupt_cache_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("mft-cache-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.cache");
+        let fs = synthetic(&[(ROOT, "a", true, 0), (ROOT + 1, "f.bin", false, 1234)]);
+        fs.save(&good).unwrap();
+        let back = FileSystem::load(&good).unwrap();
+        assert_eq!(back.prefix, "T:");
+        assert_eq!(back.full_path(ROOT + 2), fs.full_path(ROOT + 2));
+
+        let bad = dir.join("bad.cache");
+        std::fs::write(&bad, b"not a cache at all, just text").unwrap();
+        assert!(FileSystem::load(&bad).is_err());
+        let truncated = dir.join("truncated.cache");
+        std::fs::write(&truncated, &std::fs::read(&good).unwrap()[..20]).unwrap();
+        assert!(FileSystem::load(&truncated).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
