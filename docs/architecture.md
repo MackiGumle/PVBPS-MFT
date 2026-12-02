@@ -12,7 +12,9 @@ The code follows two rules:
 
 | File | Responsibility |
 |---|---|
-| `src/main.rs` | CLI (`scan`, `run`, `clean`, `list`, hidden `ipc-selftest`) and the run loop. Only wiring |
+| `src/main.rs` | CLI (`scan`, `run`, `clean`, `list [--json]`, hidden `ipc-selftest`; global hidden `--console-log`, `--pause`). Only wiring |
+| `src/menu.rs` | No-argument (double-click) mode: questions become ordinary arguments; elevates only for actions that read the volume |
+| `src/winutil.rs` | Windows helpers: elevation check and `runas` relaunch, NTFS drive list, argument quoting, console-to-file redirect |
 | `src/registry.rs` | `Named` trait, `lookup()` by name, `ParamSpec` / `Params` (`key=value` with declared defaults) |
 | `src/fstree.rs` | `FileSystem`: MFT scan via `ntfs-reader`, `Node`, `Tree` (CSR children, cumulative sizes), cache, `full_path`, `find`, `is_metadata` |
 | `src/report.rs` | `scan` output: summary, size tree, largest files, CSV |
@@ -22,7 +24,7 @@ The code follows two rules:
 | `src/algo/mod.rs` | `Individual`, `Population`, `Optimizer`, `AlgorithmFactory`, the `ALGORITHMS` registry, algorithm tests |
 | `src/algo/firefly.rs` | Firefly algorithm |
 | `src/algo/soma.rs` | SOMA, the `MigrationStrategy` trait and the `STRATEGIES` registry |
-| `src/observe/mod.rs` | `EpochRecord`, `Visit`, `EpochObserver` |
+| `src/observe/mod.rs` | `EpochRecord`, `Visit`, `EpochObserver`, `drive` (the epoch loop: early stop, always `finish`) |
 | `src/observe/console.rs` | Progress lines and the best-files summary |
 | `src/observe/jsonl.rs` | JSONL log writer and reader |
 | `src/observe/ads.rs` | ADS append and remove (one handle, timestamps kept), per-file buffering, background parallel `Writer`, `run_parallel`, `Tally`, `file_hash` |
@@ -32,6 +34,7 @@ The code follows two rules:
 | `src/observe/live/ring.rs` | `live-<id>.bin`: the seqlocked ring writer (plus a test-only Rust reader) |
 | `src/observe/live/selftest.rs` | Synthetic run for `ipc-selftest` and the tests; the fixture the Python tests rely on |
 | `src/observe/pace.rs` | `PaceObserver` (`--pace MS`): sleeps so each epoch takes at least MS ms; registered last |
+| `src/observe/parent.rs` | `ParentObserver` (`--parent-pid PID`): `keep_going` is false once the launching process has exited |
 | `viewer/mftview.py` | Python reference reader of the live files (numpy only); `viewer/tests/` checks it against the binary |
 
 ## Data flow of `run`
@@ -42,11 +45,13 @@ lookup(ALGORITHMS) + Params::new ─▶ Box<dyn Optimizer>   (validated before t
 lookup(METRICS) ×2 ─▶ fitness, weight
 TreemapSpace::build(fs, root, weight)
 Evaluator::new(space, fitness, fs)
-Population::random ─▶ for epoch in 0..=epochs:
-                          optimizer.step(pop, ev, rng)          (skipped for epoch 0)
-                          rec = EpochRecord::capture(epoch, pop, ev)
-                          for o in observers: o.on_epoch(&rec)
-                       for o in observers: o.finish()
+Population::random ─▶ drive(observers, epochs):
+                         for epoch in 0..=epochs:
+                           optimizer.step(pop, ev, rng)         (skipped for epoch 0)
+                           rec = EpochRecord::capture(epoch, pop, ev)
+                           for o in observers: o.on_epoch(&rec)
+                           stop if any !o.keep_going()
+                         for o in observers: o.finish()         (also after an early stop)
 ```
 
 All randomness comes from a single `StdRng` seeded with `--seed`, so a run is reproducible.
@@ -78,6 +83,7 @@ pub trait MigrationStrategy: Named {
 pub trait EpochObserver {
     fn on_epoch(&mut self, rec: &EpochRecord) -> io::Result<()>;
     fn finish(&mut self) -> io::Result<()> { Ok(()) }
+    fn keep_going(&self) -> bool { true }   // false ends the run early; finish still runs
 }
 ```
 
@@ -188,6 +194,12 @@ binary.
 | `observe::live::ring::concurrent_reader_never_accepts_a_torn_slot` | Writer at full speed on a 4-slot ring vs. a concurrent reader: no inconsistent slot is ever accepted |
 | `observe::live::current_follows_the_newest_run_even_while_an_old_one_is_mapped` | `current` switches runs; an old mapping stays readable; old files are cleaned up once unmapped |
 | `observe::pace::epochs_take_at_least_the_pace` | 6 epochs at 20 ms pace take ≥ 100 ms |
+| `observe::keep_going_stops_early_and_finish_still_runs`, `observe::drive_runs_every_epoch_by_default` | The epoch loop |
+| `observe::parent::*` | A running parent keeps the run going; an exited one stops it |
+| `winutil::quoting_round_trips_through_the_windows_rules` | `quote_arg` survives `CommandLineToArgvW` (spaces, quotes, trailing backslashes) |
+| `winutil::system_drive_is_ntfs` | NTFS drive detection |
+| `menu::answers_become_regular_arguments`, `tests::menu_answers_parse_as_commands` | The double-click menu builds valid command lines |
+| `tests::list_json_has_every_registry_entry`, `tests::launcher_flags_parse` | The launcher-facing interface |
 
 `python -m unittest discover -s viewer/tests` (6 tests) checks `viewer/mftview.py` against
 files written by `mft-tree ipc-selftest`: the layout tree, geometry, names and paths, the live

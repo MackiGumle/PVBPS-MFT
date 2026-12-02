@@ -6,6 +6,7 @@ pub mod console;
 pub mod jsonl;
 pub mod live;
 pub mod pace;
+pub mod parent;
 
 use std::io;
 
@@ -70,5 +71,87 @@ pub trait EpochObserver {
     fn on_epoch(&mut self, rec: &EpochRecord) -> io::Result<()>;
     fn finish(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    /// Asked after every epoch; `false` ends the run early (`finish` still runs).
+    fn keep_going(&self) -> bool {
+        true
+    }
+}
+
+/// Feeds epochs `0..=epochs` (made by `next`) to every observer, stops early when one of them
+/// asks to, and always finishes every observer, so buffered output is never lost.
+pub fn drive(
+    observers: &mut [Box<dyn EpochObserver>],
+    epochs: usize,
+    mut next: impl FnMut(usize) -> EpochRecord,
+) -> io::Result<usize> {
+    let mut done = 0;
+    for epoch in 0..=epochs {
+        let rec = next(epoch);
+        for o in observers.iter_mut() {
+            o.on_epoch(&rec)?;
+        }
+        done = epoch + 1;
+        if observers.iter().any(|o| !o.keep_going()) {
+            break;
+        }
+    }
+    for o in observers.iter_mut() {
+        o.finish()?;
+    }
+    Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Probe {
+        seen: Rc<RefCell<Vec<usize>>>,
+        finished: Rc<RefCell<bool>>,
+        stop_after: usize,
+    }
+
+    impl EpochObserver for Probe {
+        fn on_epoch(&mut self, rec: &EpochRecord) -> io::Result<()> {
+            self.seen.borrow_mut().push(rec.epoch);
+            Ok(())
+        }
+        fn finish(&mut self) -> io::Result<()> {
+            *self.finished.borrow_mut() = true;
+            Ok(())
+        }
+        fn keep_going(&self) -> bool {
+            self.seen.borrow().len() < self.stop_after
+        }
+    }
+
+    fn empty(epoch: usize) -> EpochRecord {
+        EpochRecord { epoch, best: 0.0, mean: 0.0, evaluations: 0, individuals: vec![] }
+    }
+
+    #[test]
+    fn keep_going_stops_early_and_finish_still_runs() {
+        let seen = Rc::new(RefCell::new(vec![]));
+        let finished = Rc::new(RefCell::new(false));
+        let mut obs: Vec<Box<dyn EpochObserver>> =
+            vec![Box::new(Probe { seen: seen.clone(), finished: finished.clone(), stop_after: 3 })];
+        let done = drive(&mut obs, 100, empty).unwrap();
+        assert_eq!(done, 3);
+        assert_eq!(*seen.borrow(), vec![0, 1, 2]);
+        assert!(*finished.borrow());
+    }
+
+    #[test]
+    fn drive_runs_every_epoch_by_default() {
+        let seen = Rc::new(RefCell::new(vec![]));
+        let finished = Rc::new(RefCell::new(false));
+        let mut obs: Vec<Box<dyn EpochObserver>> =
+            vec![Box::new(Probe { seen: seen.clone(), finished: finished.clone(), stop_after: usize::MAX })];
+        assert_eq!(drive(&mut obs, 4, empty).unwrap(), 5);
+        assert_eq!(*seen.borrow(), vec![0, 1, 2, 3, 4]);
+        assert!(*finished.borrow());
     }
 }

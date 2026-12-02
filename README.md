@@ -18,6 +18,7 @@ WizTree does, then lets a swarm of bio-inspired individuals (Firefly, SOMA) roam
 ## Contents
 - [Build](#build)
 - [Quick start](#quick-start)
+- [Double-click use](#double-click-use)
 - [Commands](#commands)
 - [How it works](#how-it-works)
 - [The ADS footprint](#the-ads-footprint)
@@ -35,6 +36,10 @@ cargo test --release                         # unit tests (no admin needed)
 python -m unittest discover -s viewer/tests  # Python reader vs. the binary (needs numpy)
 ```
 
+`.cargo/config.toml` links the C runtime statically, so the exe runs on a PC without the
+Visual C++ redistributable. `build.rs` embeds the version information and the icon
+(`assets/snowglobe.ico`).
+
 ## Quick start
 
 ```powershell
@@ -50,6 +55,14 @@ mft-tree clean --log run.jsonl --write           # undo the run
 
 .\scripts\drop-testvol.ps1                       # detach and delete T:
 ```
+
+## Double-click use
+
+Started without arguments (e.g. double-clicked in Explorer), `mft-tree.exe` asks for the
+volume (default `C:`) and what to do: a scan summary, a swarm run (always a dry run) or the
+algorithm list. Reading a volume needs administrator rights. In that case it asks Windows for
+them (UAC) and continues in a new, elevated window. The window stays open until you press
+Enter.
 
 ## Commands
 
@@ -86,6 +99,12 @@ Runs a swarm algorithm over the treemap of the volume.
 | `--live DIR` | — | Publish the run live for external viewers (see [Live view](#live-view)) |
 | `--pace MS` | 0 | Make every epoch take at least MS ms, so a live run is watchable (0 = full speed) |
 | `--cache`, `--rescan` | | As for `scan` |
+| `--parent-pid PID` | — | Hidden; for launchers. End the run cleanly (streams flushed, live run marked finished) once process PID has exited |
+
+Two more hidden options, accepted by every command:
+- `--console-log FILE` sends stdout and stderr to FILE. Launchers use it when they start the
+  program with a hidden window.
+- `--pause` waits for Enter before exiting.
 
 Output: one line per epoch (best and mean fitness, evaluations so far, the best file), then the
 ten best distinct files visited, then the ADS tally. The tally counts lines by outcome
@@ -96,9 +115,11 @@ the number of file operations it took.
 Removes the stream from every file listed in a run's log, again preserving timestamps. Without
 `--write` it only counts the files. `--stream` must match the run's.
 
-### `list`
+### `list [--json]`
 Prints every registered algorithm with its parameters and defaults, the SOMA migration
-strategies, and the metrics.
+strategies, and the metrics. `--json` prints the same as
+`{"algorithms":[{name,about,params:[{key,default,help}]}],"strategies":[{name,about}],"metrics":[…]}`
+for launchers (the Snow Globe fills its menus from it).
 
 #### Algorithm parameters
 

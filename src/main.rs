@@ -5,13 +5,16 @@
 
 mod algo;
 mod fstree;
+mod menu;
 mod observe;
 mod registry;
 mod report;
 mod space;
+mod winutil;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
@@ -26,7 +29,8 @@ use observe::jsonl::{read_log, JsonlObserver};
 use observe::live::format::live::DEFAULT_K;
 use observe::live::{LiveInfo, LiveObserver};
 use observe::pace::PaceObserver;
-use observe::{EpochObserver, EpochRecord};
+use observe::parent::ParentObserver;
+use observe::{drive, EpochObserver, EpochRecord};
 use registry::{lookup, Params};
 use report::SortKey;
 use space::metric::METRICS;
@@ -36,8 +40,15 @@ use space::Evaluator;
 #[derive(Parser)]
 #[command(about = "WizTree-style NTFS scanner with a bio-inspired swarm over the file tree")]
 struct Cli {
+    /// Without a command: ask interactively (for double-click use)
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
+    /// Send stdout and stderr to this file (for runs started with a hidden window)
+    #[arg(long, global = true, hide = true)]
+    console_log: Option<PathBuf>,
+    /// Wait for Enter before exiting (keeps a double-clicked window open)
+    #[arg(long, global = true, hide = true)]
+    pause: bool,
 }
 
 #[derive(Subcommand)]
@@ -49,10 +60,17 @@ enum Cmd {
     /// Remove the streams a previous run wrote, using its --log file
     Clean(CleanArgs),
     /// List algorithms, their parameters, SOMA strategies and metrics
-    List,
+    List(ListArgs),
     /// Publish a synthetic live run (for testing viewers; no volume or admin needed)
     #[command(hide = true)]
     IpcSelftest(SelftestArgs),
+}
+
+#[derive(Args)]
+struct ListArgs {
+    /// Machine-readable output (for launchers such as the Snow Globe viewer)
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -147,6 +165,9 @@ struct RunArgs {
     /// Make every epoch take at least this many milliseconds (for watching live; 0 = full speed)
     #[arg(long, default_value_t = 0)]
     pace: u64,
+    /// End the run cleanly once this process has exited (used by launchers)
+    #[arg(long, hide = true)]
+    parent_pid: Option<u32>,
 }
 
 #[derive(Args)]
@@ -227,24 +248,21 @@ fn run(a: &RunArgs) -> Res<()> {
         eprintln!("Live run {:016x} in {} (layout {:.0} ms)", live.run_id, dir.display(), t.elapsed().as_secs_f64() * 1e3);
         observers.push(Box::new(live));
     }
+    if let Some(pid) = a.parent_pid {
+        observers.push(Box::new(ParentObserver::new(pid)));
+    }
     if a.pace > 0 {
         // last, so every other observer has handled the epoch before the pause
         observers.push(Box::new(PaceObserver::new(Duration::from_millis(a.pace))));
     }
 
     let mut pop = Population::random(a.pop, &ev, &mut rng);
-    for epoch in 0..=a.epochs {
+    drive(&mut observers, a.epochs, |epoch| {
         if epoch > 0 {
             optimizer.step(&mut pop, &ev, &mut rng);
         }
-        let rec = EpochRecord::capture(epoch, &pop, &ev);
-        for o in &mut observers {
-            o.on_epoch(&rec)?;
-        }
-    }
-    for o in &mut observers {
-        o.finish()?;
-    }
+        EpochRecord::capture(epoch, &pop, &ev)
+    })?;
     Ok(())
 }
 
@@ -268,7 +286,11 @@ fn clean(a: &CleanArgs) -> Res<()> {
     Ok(())
 }
 
-fn list() {
+fn list(a: &ListArgs) {
+    if a.json {
+        println!("{}", list_json());
+        return;
+    }
     println!("Algorithms (--algo, parameters via -p key=value):");
     for f in ALGORITHMS {
         println!("  {:<10} {}", f.name(), f.about());
@@ -286,13 +308,29 @@ fn list() {
     }
 }
 
-fn main() -> Res<()> {
-    match &Cli::parse().cmd {
+/// The registries as JSON, from the same tables as `list`.
+fn list_json() -> serde_json::Value {
+    let named = |n: &dyn registry::Named| serde_json::json!({ "name": n.name(), "about": n.about() });
+    serde_json::json!({
+        "algorithms": ALGORITHMS.iter().map(|f| {
+            let mut v = named(*f);
+            v["params"] = f.params().iter()
+                .map(|p| serde_json::json!({ "key": p.key, "default": p.default, "help": p.help }))
+                .collect();
+            v
+        }).collect::<Vec<_>>(),
+        "strategies": STRATEGIES.iter().map(|s| named(*s)).collect::<Vec<_>>(),
+        "metrics": METRICS.iter().map(|m| named(*m)).collect::<Vec<_>>(),
+    })
+}
+
+fn execute(cmd: &Cmd) -> Res<()> {
+    match cmd {
         Cmd::Scan(a) => scan(a),
         Cmd::Run(a) => run(a),
         Cmd::Clean(a) => clean(a),
-        Cmd::List => {
-            list();
+        Cmd::List(a) => {
+            list(a);
             Ok(())
         }
         Cmd::IpcSelftest(a) => {
@@ -300,5 +338,65 @@ fn main() -> Res<()> {
             println!("{id:016x}");
             Ok(())
         }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut cli = Cli::parse();
+    if let Some(p) = &cli.console_log {
+        if let Err(e) = winutil::redirect_console(p) {
+            eprintln!("Error: {}: {e}", p.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    if cli.cmd.is_none() {
+        // Double-clicked: ask, then run the answers as if they were typed.
+        let Some(args) = menu::interactive() else { return ExitCode::SUCCESS };
+        cli = Cli::parse_from(std::iter::once("mft-tree".to_string()).chain(args));
+        cli.pause = true;
+    }
+    let result = execute(cli.cmd.as_ref().expect("command set above"));
+    if let Err(e) = &result {
+        eprintln!("Error: {e}");
+    }
+    if cli.pause {
+        menu::pause();
+    }
+    if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_json_has_every_registry_entry() {
+        let v: serde_json::Value = serde_json::from_str(&list_json().to_string()).unwrap();
+        assert_eq!(v["algorithms"].as_array().unwrap().len(), ALGORITHMS.len());
+        assert_eq!(v["strategies"].as_array().unwrap().len(), STRATEGIES.len());
+        assert_eq!(v["metrics"].as_array().unwrap().len(), METRICS.len());
+        let soma = v["algorithms"].as_array().unwrap().iter().find(|a| a["name"] == "soma").unwrap();
+        assert!(soma["params"].as_array().unwrap().iter().any(|p| p["key"] == "strategy"));
+    }
+
+    #[test]
+    fn menu_answers_parse_as_commands() {
+        use menu::{args_for, Action};
+        for action in [Action::Scan, Action::Run, Action::List] {
+            let mut argv = vec!["mft-tree".to_string(), "--pause".to_string()];
+            argv.extend(args_for(action, "C:", "firefly", 10));
+            let cli = Cli::try_parse_from(argv).unwrap();
+            assert!(cli.pause && cli.cmd.is_some());
+        }
+    }
+
+    #[test]
+    fn launcher_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "mft-tree", "run", "C:", "--live", "x", "--parent-pid", "42", "--console-log", "l.txt", "--pace", "50",
+        ])
+        .unwrap();
+        assert!(matches!(cli.cmd, Some(Cmd::Run(ref r)) if r.parent_pid == Some(42) && r.pace == 50));
+        assert!(cli.console_log.is_some());
     }
 }
